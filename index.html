@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="ru" data-theme="light" data-theme-mode="auto">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>КонспектAI — параграфы по всем темам 9 класса</title>
+    <meta
+      name="description"
+      content="Нейросеть генерирует понятные параграфы для 9 класса: объяснения, формулы, примеры, проверочные вопросы и иллюстрации. Все предметы школьной программы."
+    />
+    <meta name="theme-color" content="#ffffff" />
+    <meta property="og:title" content="КонспектAI — параграфы для 9 класса" />
+    <meta
+      property="og:description"
+      content="Любая тема — понятным языком. Объяснения, формулы, примеры и картинки от нейросети."
+    />
+    <meta property="og:type" content="website" />
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Source+Serif+4:opsz,wght@8..60,400;8..60,500;8..60,600&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css"
+      crossorigin="anonymous"
+    />
+    <link rel="stylesheet" href="css/styles.css" />
+    <script>
+      // Тема применяется до первой отрисовки, чтобы не было вспышки.
+      try {
+        const mode = localStorage.getItem('konspektai.theme') || 'auto';
+        const dark =
+          mode === 'dark' ||
+          (mode === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        document.documentElement.dataset.themeMode = mode;
+      } catch (error) {}
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Перейти к содержимому</a>
+
+    <div class="app">
+      <aside class="sidebar" id="sidebar" aria-label="Навигация по предметам">
+        <div class="sidebar-head">
+          <a class="brand" href="#" id="brandLink" aria-label="КонспектAI — на главную">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none">
+                <path d="M7 22.5V9.2c0-.8.6-1.5 1.4-1.6l7.6-1.1v17.3l-7.6-1.1C7.6 22.6 7 23.3 7 22.5Z" fill="currentColor" opacity=".92"/>
+                <path d="M25 22.5V9.2c0-.8-.6-1.5-1.4-1.6L16 6.5v17.3l7.6-1.1c.8-.1 1.4.6 1.4 1.4Z" fill="currentColor" opacity=".62"/>
+                <path d="m16 6.5 2.2 4.1L22 12l-3.8 1.4L16 17.5l-2.2-4.1L10 12l3.8-1.4L16 6.5Z" fill="#fff" opacity=".95"/>
+              </svg>
+            </span>
+            <span class="brand-name">КонспектAI</span>
+            <span class="brand-badge">9 класс</span>
+          </a>
+          <button class="icon-btn sidebar-close" id="sidebarClose" aria-label="Закрыть меню">
+            <i data-lucide="x"></i>
+          </button>
+        </div>
+
+        <button class="new-btn" id="newBtn" type="button">
+          <i data-lucide="square-pen"></i>
+          <span>Новый параграф</span>
+          <kbd>N</kbd>
+        </button>
+
+        <div class="search-wrap">
+          <i data-lucide="search" aria-hidden="true"></i>
+          <input
+            id="sidebarSearch"
+            type="search"
+            placeholder="Поиск по темам"
+            autocomplete="off"
+            aria-label="Поиск по темам"
+          />
+          <kbd class="search-kbd">Ctrl K</kbd>
+        </div>
+
+        <div class="sidebar-scroll">
+          <div class="side-section-title">
+            <span id="subjectSectionTitle">Предметы</span>
+            <span class="count" id="subjectCount"></span>
+          </div>
+          <nav class="subject-nav" id="subjectNav"></nav>
+
+          <div class="side-section-title recent-title">
+            <span>Недавние</span>
+            <button class="link-btn" id="clearHistoryMini" type="button">Очистить</button>
+          </div>
+          <div class="recent-list" id="recentList"></div>
+        </div>
+
+        <div class="sidebar-foot">
+          <button class="side-btn" id="settingsBtn" type="button">
+            <i data-lucide="settings-2"></i>
+            <span>Настройки</span>
+            <i class="side-chevron" data-lucide="chevron-right"></i>
+          </button>
+          <button class="side-btn" id="themeBtn" type="button">
+            <i data-lucide="sun-moon"></i>
+            <span id="themeLabel">Тёмная тема</span>
+            <kbd>D</kbd>
+          </button>
+          <div class="server-status" id="serverStatus">
+            <span class="dot"></span>
+            <span id="serverStatusText">Проверяем сервер…</span>
+          </div>
+        </div>
+      </aside>
+
+      <div class="backdrop" id="backdrop" hidden></div>
+
+      <main class="main" id="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="Открыть меню">
+              <i data-lucide="menu"></i>
+            </button>
+            <div class="topbar-crumb" id="topbarCrumb">9 класс · все предметы</div>
+          </div>
+          <div class="topbar-actions">
+            <button class="model-chip" id="modelChip" type="button" title="Настройки нейросети">
+              <span class="dot" id="modelDot"></span>
+              <span id="modelLabel">Нейросеть</span>
+              <i data-lucide="chevron-down"></i>
+            </button>
+            <button class="icon-btn" id="themeBtnTop" type="button" aria-label="Сменить тему">
+              <i data-lucide="sun-moon"></i>
+            </button>
+            <button class="icon-btn" id="aboutBtn" type="button" aria-label="О проекте">
+              <i data-lucide="info"></i>
+            </button>
+          </div>
+        </header>
+        <div class="reading-progress" id="readingProgress" aria-hidden="true"><span></span></div>
+
+        <section class="view view-home" id="homeView">
+          <div class="hero">
+            <div class="hero-eyebrow">
+              <span class="pulse-dot" aria-hidden="true"></span>
+              Нейросеть · все предметы 9 класса
+            </div>
+            <h1 class="hero-title">Любая тема —<br /><span class="grad">понятным языком</span></h1>
+            <p class="hero-sub">
+              Сгенерируйте параграф с объяснениями, формулами, примерами и иллюстрациями.
+              Осталось только выбрать тему.
+            </p>
+
+            <form class="composer" id="composer" autocomplete="off">
+              <div class="composer-top">
+                <textarea
+                  id="topicInput"
+                  rows="1"
+                  maxlength="220"
+                  placeholder="Например: квадратичная функция и её график"
+                  aria-label="Тема параграфа"
+                ></textarea>
+                <button class="composer-random" id="randomBtn" type="button" title="Случайная тема">
+                  <i data-lucide="dices"></i>
+                </button>
+              </div>
+              <div class="composer-toolbar">
+                <select id="subjectSelect" class="select-chip" aria-label="Предмет"></select>
+                <div class="chip-group" id="optionsGroup">
+                  <button class="chip" type="button" data-opt="images" aria-pressed="true" title="Добавить иллюстрации">
+                    <i data-lucide="image"></i><span>Картинки</span>
+                  </button>
+                  <button class="chip" type="button" data-opt="formulas" aria-pressed="true" title="Добавить формулы">
+                    <i data-lucide="sigma"></i><span>Формулы</span>
+                  </button>
+                  <button class="chip" type="button" data-opt="examples" aria-pressed="true" title="Добавить примеры">
+                    <i data-lucide="lightbulb"></i><span>Примеры</span>
+                  </button>
+                  <button class="chip" type="button" data-opt="quiz" aria-pressed="true" title="Добавить вопросы">
+                    <i data-lucide="circle-help"></i><span>Вопросы</span>
+                  </button>
+                </div>
+                <select id="levelSelect" class="select-chip" aria-label="Уровень сложности">
+                  <option value="base">Базовый</option>
+                  <option value="advanced">Углублённый</option>
+                </select>
+                <button class="generate-btn" id="generateBtn" type="submit">
+                  <span>Сгенерировать</span>
+                  <i data-lucide="arrow-up"></i>
+                </button>
+              </div>
+              <div class="composer-hint">Enter — сгенерировать · Shift + Enter — новая строка</div>
+            </form>
+
+            <div class="subject-chips" id="subjectChips"></div>
+          </div>
+
+          <section class="discover" aria-labelledby="discoverTitle">
+            <div class="section-head">
+              <h2 id="discoverTitle">С чего начать</h2>
+              <span>Популярные темы</span>
+            </div>
+            <div class="popular-grid" id="popularGrid"></div>
+          </section>
+
+          <footer class="home-footer">
+            <div class="footer-note">
+              <i data-lucide="sparkles"></i>
+              <span>Параграфы генерирует нейросеть. Проверяйте важные факты по учебнику.</span>
+            </div>
+            <button class="link-btn" id="aboutBtnBottom" type="button">О проекте</button>
+          </footer>
+        </section>
+
+        <section class="view view-doc" id="docView" hidden>
+          <div class="doc" id="doc"></div>
+        </section>
+      </main>
+    </div>
+
+    <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
+
+    <!-- Настройки -->
+    <div class="modal" id="settingsModal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="settingsTitle">Настройки</h2>
+            <p>Нейросеть, оформление и данные</p>
+          </div>
+          <button class="icon-btn" type="button" data-close-modal aria-label="Закрыть настройки">
+            <i data-lucide="x"></i>
+          </button>
+        </header>
+        <div class="modal-body">
+          <section class="settings-section">
+            <div class="section-label">Нейросеть</div>
+            <label class="field">
+              <span>Провайдер</span>
+              <select id="providerSelect"></select>
+            </label>
+            <p class="field-note" id="providerNote"></p>
+
+            <div class="field-row">
+              <label class="field">
+                <span>Модель</span>
+                <input id="modelInput" type="text" spellcheck="false" placeholder="Название модели" />
+              </label>
+              <label class="field" id="keyField">
+                <span>API-ключ</span>
+                <div class="input-wrap">
+                  <input
+                    id="keyInput"
+                    type="password"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="sk-…"
+                  />
+                  <button class="input-btn" id="toggleKey" type="button" aria-label="Показать ключ">
+                    <i data-lucide="eye"></i>
+                  </button>
+                </div>
+              </label>
+            </div>
+
+            <label class="field" id="baseUrlField">
+              <span>Base URL</span>
+              <input id="baseUrlInput" type="url" spellcheck="false" placeholder="https://api.example.com/v1" />
+            </label>
+
+            <div class="settings-actions">
+              <button class="secondary-btn" id="testBtn" type="button">
+                <i data-lucide="plug-zap"></i>
+                <span>Проверить подключение</span>
+              </button>
+              <span class="test-status" id="testStatus"></span>
+            </div>
+            <p class="field-note">
+              Ключ хранится только в вашем браузере и передаётся выбранному провайдеру
+              (или локальному серверу). Мы не отправляем его на сторонние серверы.
+            </p>
+          </section>
+
+          <section class="settings-section">
+            <div class="section-label">Оформление</div>
+            <div class="segmented" id="themeSegmented" role="group" aria-label="Тема оформления">
+              <button type="button" data-theme-set="light"><i data-lucide="sun"></i> Светлая</button>
+              <button type="button" data-theme-set="dark"><i data-lucide="moon"></i> Тёмная</button>
+              <button type="button" data-theme-set="auto"><i data-lucide="laptop"></i> Системная</button>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <div class="section-label">Генерация</div>
+            <label class="field range-field">
+              <span>Температура <output id="tempOutput">0.7</output></span>
+              <input id="tempInput" type="range" min="0.2" max="1" step="0.1" value="0.7" />
+              <small>Ниже — точнее и строже, выше — свободнее и креативнее.</small>
+            </label>
+          </section>
+
+          <section class="settings-section danger-section">
+            <div class="section-label">Данные</div>
+            <div class="settings-actions">
+              <button class="secondary-btn" id="clearHistoryBtn" type="button">
+                <i data-lucide="trash-2"></i><span>Очистить историю</span>
+              </button>
+              <button class="secondary-btn" id="resetSettingsBtn" type="button">
+                <i data-lucide="rotate-ccw"></i><span>Сбросить настройки</span>
+              </button>
+            </div>
+          </section>
+        </div>
+        <footer class="modal-foot">
+          <span class="hint-inline"><i data-lucide="shield-check"></i> Ключи не попадают на наши серверы</span>
+          <button class="primary-btn" id="saveSettingsBtn" type="button">Сохранить</button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- О проекте -->
+    <div class="modal" id="aboutModal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <div class="modal-panel about-panel" role="dialog" aria-modal="true" aria-labelledby="aboutTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="aboutTitle">О проекте</h2>
+            <p>Учёба без лишнего текста</p>
+          </div>
+          <button class="icon-btn" type="button" data-close-modal aria-label="Закрыть">
+            <i data-lucide="x"></i>
+          </button>
+        </header>
+        <div class="modal-body about-body">
+          <div class="about-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none">
+              <path d="M7 22.5V9.2c0-.8.6-1.5 1.4-1.6l7.6-1.1v17.3l-7.6-1.1C7.6 22.6 7 23.3 7 22.5Z" fill="currentColor" opacity=".92"/>
+              <path d="M25 22.5V9.2c0-.8-.6-1.5-1.4-1.6L16 6.5v17.3l7.6-1.1c.8-.1 1.4.6 1.4 1.4Z" fill="currentColor" opacity=".62"/>
+            </svg>
+          </div>
+          <p>
+            <strong>КонспектAI</strong> — генератор учебных параграфов для 9 класса. Выберите
+            предмет и тему, а нейросеть соберёт объяснение, формулы, примеры и вопросы для
+            самопроверки.
+          </p>
+          <ul>
+            <li>14 предметов и более 200 тем школьной программы.</li>
+            <li>Бесплатная модель без ключа или любой свой OpenAI-совместимый провайдер.</li>
+            <li>Иллюстрации из Wikimedia Commons с указанием авторства и лицензии.</li>
+            <li>Светлая и тёмная темы, экспорт в Markdown и печать в PDF.</li>
+          </ul>
+          <div class="about-warning">
+            <i data-lucide="triangle-alert"></i>
+            <p>
+              Нейросеть может ошибаться. Параграф — это черновик и объяснение, а не замена
+              учебнику. Проверяйте даты, формулировки и решения задач.
+            </p>
+          </div>
+          <p class="about-meta">Версия 1.0 · Работает на вашем устройстве</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Просмотр картинки -->
+    <div class="lightbox" id="lightbox" hidden>
+      <button class="lightbox-close" id="lightboxClose" type="button" aria-label="Закрыть изображение">
+        <i data-lucide="x"></i>
+      </button>
+      <figure class="lightbox-figure">
+        <img id="lightboxImg" alt="" />
+        <figcaption>
+          <span id="lightboxCaption"></span>
+          <a id="lightboxCredit" href="#" target="_blank" rel="noopener noreferrer"></a>
+        </figcaption>
+      </figure>
+    </div>
+
+    <noscript>
+      <div class="noscript">Для работы сайта нужен JavaScript.</div>
+    </noscript>
+
+    <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"></script>
+    <script
+      src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js"
+      crossorigin="anonymous"
+    ></script>
+    <script src="https://cdn.jsdelivr.net/npm/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>

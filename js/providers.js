@@ -1,0 +1,338 @@
+export const PROVIDERS = [
+  {
+    id: 'pollinations',
+    name: 'Pollinations',
+    badge: 'бесплатно',
+    baseUrl: 'https://text.pollinations.ai/openai',
+    model: 'openai',
+    keyNeeded: false,
+    note: 'Бесплатная нейросеть без ключа. Надёжнее всего работает через локальный сервер (npm start).'
+  },
+  {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    badge: 'ключ',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'openai/gpt-4o-mini',
+    keyNeeded: true,
+    note: 'Один ключ — сотни моделей, есть бесплатные. Получить ключ: openrouter.ai/keys'
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    badge: 'ключ',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    keyNeeded: true,
+    note: 'Нужен ключ OpenAI. Подойдёт модель gpt-4o-mini или новее.'
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    badge: 'ключ',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+    keyNeeded: true,
+    note: 'Недорогая модель с хорошим русским. Ключ: platform.deepseek.com'
+  },
+  {
+    id: 'ollama',
+    name: 'Ollama',
+    badge: 'локально',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    model: 'llama3.1',
+    keyNeeded: false,
+    note: 'Локальные модели без интернета. Сначала запустите: ollama run llama3.1'
+  },
+  {
+    id: 'custom',
+    name: 'Свой API',
+    badge: 'OpenAI-совместимый',
+    baseUrl: '',
+    model: '',
+    keyNeeded: false,
+    note: 'Любой OpenAI-совместимый endpoint: /chat/completions. Ключ не обязателен.'
+  }
+];
+
+export const DEFAULT_SETTINGS = {
+  provider: 'pollinations',
+  baseUrl: 'https://text.pollinations.ai/openai',
+  model: 'openai',
+  apiKey: '',
+  temperature: 0.7
+};
+
+const SETTINGS_KEY = 'konspektai.settings.v2';
+const MAX_TOKENS = 6000;
+const REQUEST_TIMEOUT = 120000;
+
+export function getProvider(id) {
+  return PROVIDERS.find((p) => p.id === id) || PROVIDERS[0];
+}
+
+export function loadSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    const parsed = JSON.parse(raw);
+    const provider = getProvider(parsed.provider);
+    return {
+      provider: provider.id,
+      baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : provider.baseUrl || DEFAULT_SETTINGS.baseUrl,
+      model: typeof parsed.model === 'string' ? parsed.model : provider.model || DEFAULT_SETTINGS.model,
+      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+      temperature: clamp(Number(parsed.temperature) || DEFAULT_SETTINGS.temperature, 0, 1.2)
+    };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+export function saveSettings(settings) {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+}
+
+export function resetSettings() {
+  localStorage.removeItem(SETTINGS_KEY);
+}
+
+export function providerReady(settings) {
+  const preset = getProvider(settings.provider);
+  if (preset.id === 'custom') return Boolean(settings.baseUrl && settings.model);
+  if (!preset.keyNeeded) return true;
+  return Boolean(settings.apiKey && settings.apiKey.trim());
+}
+
+export function providerSummary(settings) {
+  const preset = getProvider(settings.provider);
+  return {
+    name: preset.name,
+    model: settings.model || preset.model,
+    free: preset.id === 'pollinations',
+    local: preset.id === 'ollama',
+    ready: providerReady(settings)
+  };
+}
+
+export class AIError extends Error {
+  constructor(message, { status = 0, detail = '', code = '' } = {}) {
+    super(message);
+    this.name = 'AIError';
+    this.status = status;
+    this.detail = detail;
+    this.code = code;
+  }
+}
+
+export async function generateWithAI({
+  settings,
+  messages,
+  serverMode,
+  signal,
+  maxTokens = MAX_TOKENS,
+  temperature = settings.temperature,
+  allowShort = false
+}) {
+  const preset = getProvider(settings.provider);
+  const baseUrl = (settings.baseUrl || preset.baseUrl || '').trim().replace(/\/+$/, '');
+  const model = (settings.model || preset.model || '').trim();
+
+  if (!baseUrl || !model) {
+    throw new AIError('Не заполнены адрес API или модель.', {
+      code: 'config',
+      detail: 'Откройте настройки и укажите base URL и название модели.'
+    });
+  }
+
+  const payload = {
+    model,
+    messages,
+    temperature: clamp(Number(temperature) || 0.7, 0, 1.2),
+    max_tokens: Math.min(Math.max(Number(maxTokens) || MAX_TOKENS, 16), 8000),
+    stream: false
+  };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  try {
+    let response;
+    if (serverMode) {
+      response = await fetch('/api/ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseUrl,
+          model,
+          apiKey: settings.apiKey || '',
+          messages,
+          temperature: payload.temperature,
+          maxTokens: payload.max_tokens
+        }),
+        signal: controller.signal
+      });
+    } else {
+      const endpoint = chatEndpoint(baseUrl);
+      const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+      if (settings.apiKey) headers.Authorization = `Bearer ${settings.apiKey}`;
+      if (baseUrl.includes('openrouter.ai')) {
+        headers['HTTP-Referer'] = location.origin;
+        headers['X-Title'] = 'KonspektAI';
+      }
+      response = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+    }
+
+    const raw = await response.text();
+    let data = null;
+    try {
+      data = raw ? JSON.parse(raw) : null;
+    } catch {
+      data = null;
+    }
+
+    if (!response.ok) {
+      throw errorFromResponse(response.status, data, raw, preset);
+    }
+
+    const content = extractContent(data);
+    if (!content) {
+      throw new AIError('Нейросеть вернула пустой ответ.', {
+        status: response.status,
+        detail: raw.slice(0, 500),
+        code: 'empty'
+      });
+    }
+    if (!allowShort && content.trim().length < 80) {
+      throw new AIError('Ответ получился слишком коротким. Попробуйте ещё раз или выберите другую модель.', {
+        detail: content.slice(0, 300),
+        code: 'short'
+      });
+    }
+    return content.trim();
+  } catch (error) {
+    if (error.name === 'AbortError') {
+      if (signal?.aborted) {
+        const abort = new Error('Генерация отменена');
+        abort.name = 'AbortError';
+        throw abort;
+      }
+      throw new AIError('Нейросеть не ответила за 2 минуты. Попробуйте ещё раз или выберите другую модель.', {
+        code: 'timeout'
+      });
+    }
+    if (error instanceof AIError) throw error;
+    if (error instanceof TypeError && /fetch|network/i.test(error.message)) {
+      throw new AIError('Не удалось связаться с нейросетью. Проверьте интернет и адрес API.', {
+        detail: error.message,
+        code: 'network'
+      });
+    }
+    throw new AIError('Ошибка при обращении к нейросети.', {
+      detail: error.message,
+      code: 'unknown'
+    });
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+export async function testProvider(settings, serverMode) {
+  const text = await generateWithAI({
+    settings,
+    serverMode,
+    maxTokens: 24,
+    temperature: 0,
+    allowShort: true,
+    messages: [
+      { role: 'system', content: 'Отвечай предельно коротко.' },
+      { role: 'user', content: 'Ответь одним словом: работает' }
+    ]
+  });
+  return text.trim();
+}
+
+function extractContent(data) {
+  const message = data?.choices?.[0]?.message;
+  const content = message?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === 'string' ? part : part?.text || ''))
+      .join('')
+      .trim();
+  }
+  if (typeof data?.output_text === 'string') return data.output_text;
+  if (typeof data?.response === 'string') return data.response;
+  return '';
+}
+
+function errorFromResponse(status, data, raw, preset) {
+  const providerMessage =
+    data?.error?.message || data?.message || data?.error || (raw || '').slice(0, 300);
+  const detail = typeof providerMessage === 'string' ? providerMessage : JSON.stringify(providerMessage);
+
+  if (status === 401 || status === 403) {
+    if (preset.id === 'pollinations') {
+      return new AIError(
+        'Бесплатная модель отклонила запрос. Запустите сайт через локальный сервер: npm start.',
+        { status, detail, code: 'pollinations-cors' }
+      );
+    }
+    return new AIError('Провайдер отклонил ключ или доступ. Проверьте API-ключ в настройках.', {
+      status,
+      detail,
+      code: 'auth'
+    });
+  }
+  if (status === 402) {
+    return new AIError('На балансе провайдера недостаточно средств.', { status, detail, code: 'payment' });
+  }
+  if (status === 404) {
+    return new AIError('Модель или адрес API не найдены. Проверьте название модели и base URL.', {
+      status,
+      detail,
+      code: 'not-found'
+    });
+  }
+  if (status === 429) {
+    return new AIError('Слишком много запросов. Подождите минуту и попробуйте снова.', {
+      status,
+      detail,
+      code: 'rate-limit'
+    });
+  }
+  if (status >= 500) {
+    return new AIError('Нейросеть временно недоступна. Попробуйте ещё раз через минуту.', {
+      status,
+      detail,
+      code: 'server'
+    });
+  }
+  return new AIError('Провайдер вернул ошибку. Попробуйте ещё раз или смените модель.', {
+    status,
+    detail,
+    code: 'provider'
+  });
+}
+
+function chatEndpoint(baseUrl) {
+  if (/\/chat\/completions$/.test(baseUrl)) return baseUrl;
+  if (baseUrl.includes('text.pollinations.ai')) return baseUrl;
+  return `${baseUrl}/chat/completions`;
+}
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
+}
