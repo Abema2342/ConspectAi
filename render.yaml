@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: консспект-ai
+    runtime: node
+    plan: free
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    autoDeploy: true

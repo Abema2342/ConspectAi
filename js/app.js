@@ -111,6 +111,8 @@ function init() {
     toggleKey: $('#toggleKey'),
     baseUrlField: $('#baseUrlField'),
     baseUrlInput: $('#baseUrlInput'),
+    proxyUrlField: $('#proxyUrlField'),
+    proxyUrlInput: $('#proxyUrlInput'),
     testBtn: $('#testBtn'),
     testStatus: $('#testStatus'),
     tempInput: $('#tempInput'),
@@ -754,6 +756,7 @@ async function startGeneration(topicArg, subjectIdArg) {
         options: state.options
       }),
       serverMode: state.serverMode,
+      proxyUrl: state.settings.proxyUrl,
       signal: controller.signal
     });
 
@@ -805,7 +808,7 @@ function renderError(doc, error) {
     : '';
   const serverHint =
     !state.serverMode && state.settings.provider === 'pollinations'
-      ? `<p class="field-note" style="margin-top:12px">Запустите локальный сервер командой <code>npm start</code> и откройте <code>http://localhost:5173</code> — бесплатная модель работает через него.</p>`
+      ? `<p class="field-note" style="margin-top:12px">Бесплатная модель работает только через локальный сервер: <code>npm start</code> и <code>http://localhost:5173</code>. На статическом хостинге подключите провайдера с API-ключом в настройках.</p>`
       : '';
 
   dom.doc.innerHTML = `
@@ -1233,6 +1236,7 @@ function populateSettingsForm() {
   dom.providerSelect.value = state.settings.provider;
   dom.modelInput.value = state.settings.model;
   dom.baseUrlInput.value = state.settings.baseUrl;
+  dom.proxyUrlInput.value = state.settings.proxyUrl || '';
   dom.keyInput.value = state.settings.apiKey || '';
   dom.tempInput.value = state.settings.temperature;
   dom.tempOutput.textContent = Number(state.settings.temperature).toFixed(1);
@@ -1272,7 +1276,8 @@ function draftSettingsFromForm() {
     baseUrl: dom.baseUrlInput.value.trim() || preset.baseUrl || '',
     model: dom.modelInput.value.trim() || preset.model || '',
     apiKey: dom.keyInput.value.trim(),
-    temperature: Number(dom.tempInput.value) || 0.7
+    temperature: Number(dom.tempInput.value) || 0.7,
+    proxyUrl: dom.proxyUrlInput.value.trim()
   };
 }
 
@@ -1280,6 +1285,15 @@ function validateDraft(draft) {
   if (!draft.baseUrl || !draft.model) {
     toast('Укажите Base URL и модель', 'error');
     return false;
+  }
+  if (draft.proxyUrl) {
+    try {
+      const url = new URL(draft.proxyUrl);
+      if (!['http:', 'https:'].includes(url.protocol)) throw new Error('protocol');
+    } catch {
+      toast('Адрес прокси должен начинаться с http:// или https://', 'error');
+      return false;
+    }
   }
   try {
     const url = new URL(draft.baseUrl);
@@ -1318,7 +1332,7 @@ async function runConnectionTest() {
   dom.testStatus.innerHTML = '<span class="spinner"></span><span>Проверяем подключение…</span>';
 
   try {
-    const answer = await testProvider(draft, state.serverMode);
+    const answer = await testProvider(draft, state.serverMode, draft.proxyUrl);
     dom.testStatus.className = 'test-status is-ok';
     dom.testStatus.innerHTML = `<i data-lucide="check-circle-2"></i><span>Подключение работает${
       answer ? ` · ${escapeHtml(truncate(answer, 40))}` : ''
@@ -1599,10 +1613,12 @@ function updateModelChip() {
   const summary = providerSummary(state.settings);
   let label = `${summary.name} · ${summary.model}`;
   if (summary.free) {
-    label = state.serverMode ? 'Pollinations · бесплатно' : 'Pollinations · нужен сервер';
+    if (state.serverMode) label = 'Pollinations · бесплатно';
+    else if (state.settings.proxyUrl) label = 'Pollinations · бесплатно (прокси)';
+    else label = 'Pollinations · нужен сервер';
   }
   dom.modelLabel.textContent = label;
-  const warn = !summary.ready || (summary.free && !state.serverMode);
+  const warn = !summary.ready || (summary.free && !state.serverMode && !state.settings.proxyUrl);
   dom.modelDot.classList.toggle('is-warn', warn);
   dom.modelDot.classList.toggle('is-off', !summary.ready);
   dom.modelChip.title = `${summary.name} · ${summary.model}${
@@ -1632,14 +1648,24 @@ async function detectServerMode() {
 
 function updateServerStatus() {
   if (!dom.serverStatus) return;
-  dom.serverStatus.classList.toggle('is-static', !state.serverMode);
+  const onPages = /(^|\.)github\.io$/i.test(location.hostname);
+  const viaProxy = !state.serverMode && Boolean(state.settings.proxyUrl);
+  dom.serverStatus.classList.toggle('is-static', !state.serverMode && !viaProxy);
   dom.serverStatus.classList.remove('is-error');
   dom.serverStatusText.textContent = state.serverMode
     ? 'Локальный сервер · прокси'
-    : 'Статический режим · без прокси';
+    : viaProxy
+      ? 'Прокси · ' + state.settings.proxyUrl
+      : onPages
+        ? 'GitHub Pages · без прокси'
+        : 'Статический режим · без прокси';
   dom.serverStatus.title = state.serverMode
     ? 'Запросы к нейросети идут через локальный сервер — это обходит ограничения браузера.'
-    : 'Сайт открыт без локального сервера. Бесплатная модель может требовать запуск npm start.';
+    : viaProxy
+      ? 'Запросы к нейросети идут через указанный прокси.'
+      : onPages
+        ? 'На GitHub Pages нет прокси, поэтому бесплатная модель недоступна. Запустите сайт локально (npm start) или подключите API-ключ в настройках.'
+        : 'Сайт открыт без локального сервера. Бесплатная модель может требовать запуск npm start.';
 }
 
 function refreshIcons() {

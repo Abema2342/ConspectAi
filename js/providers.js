@@ -6,7 +6,7 @@ export const PROVIDERS = [
     baseUrl: 'https://text.pollinations.ai/openai',
     model: 'openai',
     keyNeeded: false,
-    note: 'Бесплатная нейросеть без ключа. Надёжнее всего работает через локальный сервер (npm start).'
+    note: 'Бесплатная нейросеть без ключа. Надёжнее всего работает через локальный сервер (npm start) или адрес прокси.'
   },
   {
     id: 'openrouter',
@@ -60,7 +60,8 @@ export const DEFAULT_SETTINGS = {
   baseUrl: 'https://text.pollinations.ai/openai',
   model: 'openai',
   apiKey: '',
-  temperature: 0.7
+  temperature: 0.7,
+  proxyUrl: ''
 };
 
 const SETTINGS_KEY = 'konspektai.settings.v2';
@@ -82,7 +83,8 @@ export function loadSettings() {
       baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : provider.baseUrl || DEFAULT_SETTINGS.baseUrl,
       model: typeof parsed.model === 'string' ? parsed.model : provider.model || DEFAULT_SETTINGS.model,
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
-      temperature: clamp(Number(parsed.temperature) || DEFAULT_SETTINGS.temperature, 0, 1.2)
+      temperature: clamp(Number(parsed.temperature) || DEFAULT_SETTINGS.temperature, 0, 1.2),
+      proxyUrl: typeof parsed.proxyUrl === 'string' ? parsed.proxyUrl.trim() : ''
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -132,7 +134,8 @@ export async function generateWithAI({
   signal,
   maxTokens = MAX_TOKENS,
   temperature = settings.temperature,
-  allowShort = false
+  allowShort = false,
+  proxyUrl = ''
 }) {
   const preset = getProvider(settings.provider);
   const baseUrl = (settings.baseUrl || preset.baseUrl || '').trim().replace(/\/+$/, '');
@@ -144,6 +147,8 @@ export async function generateWithAI({
       detail: 'Откройте настройки и укажите base URL и название модели.'
     });
   }
+
+  const proxyBase = serverMode ? '' : (proxyUrl || '').trim().replace(/\/+$/, '');
 
   const payload = {
     model,
@@ -163,8 +168,8 @@ export async function generateWithAI({
 
   try {
     let response;
-    if (serverMode) {
-      response = await fetch('/api/ai', {
+    if (serverMode || proxyBase) {
+      response = await fetch(proxyApiEndpoint(proxyBase), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -233,6 +238,15 @@ export async function generateWithAI({
     }
     if (error instanceof AIError) throw error;
     if (error instanceof TypeError && /fetch|network/i.test(error.message)) {
+      if (preset.id === 'pollinations' && !serverMode) {
+        throw new AIError(
+          'Бесплатная модель не отвечает из браузера: ей нужен локальный сервер или прокси.',
+          {
+            detail: `${error.message}\n\nЗапустите сайт командой npm start или подключите провайдера с API-ключом (OpenRouter, OpenAI, DeepSeek).`,
+            code: 'pollinations-cors'
+          }
+        );
+      }
       throw new AIError('Не удалось связаться с нейросетью. Проверьте интернет и адрес API.', {
         detail: error.message,
         code: 'network'
@@ -248,13 +262,14 @@ export async function generateWithAI({
   }
 }
 
-export async function testProvider(settings, serverMode) {
+export async function testProvider(settings, serverMode, proxyUrl = '') {
   const text = await generateWithAI({
     settings,
     serverMode,
     maxTokens: 24,
     temperature: 0,
     allowShort: true,
+    proxyUrl,
     messages: [
       { role: 'system', content: 'Отвечай предельно коротко.' },
       { role: 'user', content: 'Ответь одним словом: работает' }
@@ -325,6 +340,11 @@ function errorFromResponse(status, data, raw, preset) {
     detail,
     code: 'provider'
   });
+}
+
+function proxyApiEndpoint(proxyBase) {
+  if (!proxyBase) return '/api/ai';
+  return `${proxyBase}/api/ai`;
 }
 
 function chatEndpoint(baseUrl) {
