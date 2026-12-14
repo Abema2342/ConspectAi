@@ -166,10 +166,9 @@ export async function generateWithAI({
     else signal.addEventListener('abort', onAbort, { once: true });
   }
 
-  try {
-    let response;
+  const sendRequest = () => {
     if (serverMode || proxyBase) {
-      response = await fetch(proxyApiEndpoint(proxyBase), {
+      return fetch(proxyApiEndpoint(proxyBase), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -182,23 +181,36 @@ export async function generateWithAI({
         }),
         signal: controller.signal
       });
-    } else {
-      const endpoint = chatEndpoint(baseUrl);
-      const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-      if (settings.apiKey) headers.Authorization = `Bearer ${settings.apiKey}`;
-      if (baseUrl.includes('openrouter.ai')) {
-        headers['HTTP-Referer'] = location.origin;
-        headers['X-Title'] = 'KonspektAI';
-      }
-      response = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
     }
 
-    const raw = await response.text();
+    const endpoint = chatEndpoint(baseUrl);
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    if (settings.apiKey) headers.Authorization = `Bearer ${settings.apiKey}`;
+    if (baseUrl.includes('openrouter.ai')) {
+      headers['HTTP-Referer'] = location.origin;
+      headers['X-Title'] = 'KonspektAI';
+    }
+    return fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+  };
+
+  try {
+    let response;
+    let raw = '';
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      response = await sendRequest();
+      raw = await response.text();
+
+      // Бесплатная модель пускает один запрос в 45 секунд. Дожидаемся слота и пробуем ещё раз.
+      if (response.status !== 402 || preset.id !== 'pollinations' || attempt > 0) break;
+      const seconds = Number((/Retry after (\d+)\s*s/i.exec(raw) || [])[1] || 45);
+      await delay(Math.min(Math.max(seconds, 1), 50) * 1000, controller.signal);
+    }
     let data = null;
     try {
       data = raw ? JSON.parse(raw) : null;
@@ -240,9 +252,9 @@ export async function generateWithAI({
     if (error instanceof TypeError && /fetch|network/i.test(error.message)) {
       if (preset.id === 'pollinations' && !serverMode) {
         throw new AIError(
-          'Бесплатная модель не отвечает из браузера: ей нужен локальный сервер или прокси.',
+          'Не удалось связаться с бесплатной моделью. Проверьте интернет или укажите адрес прокси в настройках.',
           {
-            detail: `${error.message}\n\nЗапустите сайт командой npm start или подключите провайдера с API-ключом (OpenRouter, OpenAI, DeepSeek).`,
+            detail: `${error.message}\n\nМожно запустить сайт командой npm start, указать адрес прокси или подключить провайдера с API-ключом (OpenRouter, OpenAI, DeepSeek).`,
             code: 'pollinations-cors'
           }
         );
@@ -301,7 +313,7 @@ function errorFromResponse(status, data, raw, preset) {
   if (status === 401 || status === 403) {
     if (preset.id === 'pollinations') {
       return new AIError(
-        'Бесплатная модель отклонила запрос. Запустите сайт через локальный сервер: npm start.',
+        'Бесплатная модель отклонила запрос. Попробуйте позже или укажите адрес прокси в настройках.',
         { status, detail, code: 'pollinations-cors' }
       );
     }
@@ -312,6 +324,15 @@ function errorFromResponse(status, data, raw, preset) {
     });
   }
   if (status === 402) {
+    if (preset.id === 'pollinations') {
+      const seconds = (/Retry after (\d+)\s*s/i.exec(detail) || [])[1];
+      return new AIError(
+        seconds
+          ? `Бесплатная модель принимает один запрос в 45 секунд. Подождите ${seconds} с и попробуйте снова.`
+          : 'Бесплатная модель принимает один запрос в 45 секунд. Подождите немного и попробуйте снова.',
+        { status, detail, code: 'rate-limit' }
+      );
+    }
     return new AIError('На балансе провайдера недостаточно средств.', { status, detail, code: 'payment' });
   }
   if (status === 404) {
@@ -355,4 +376,21 @@ function chatEndpoint(baseUrl) {
 
 function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
+}
+
+function delay(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, ms);
+    if (!signal) return;
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        const error = new Error('Генерация отменена');
+        error.name = 'AbortError';
+        reject(error);
+      },
+      { once: true }
+    );
+  });
 }

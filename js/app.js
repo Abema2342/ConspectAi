@@ -807,9 +807,11 @@ function renderError(doc, error) {
       )}</pre></details>`
     : '';
   const serverHint =
-    !state.serverMode && state.settings.provider === 'pollinations'
-      ? `<p class="field-note" style="margin-top:12px">Бесплатная модель работает только через локальный сервер: <code>npm start</code> и <code>http://localhost:5173</code>. На статическом хостинге подключите провайдера с API-ключом в настройках.</p>`
-      : '';
+    error.code === 'rate-limit' && state.settings.provider === 'pollinations'
+      ? `<p class="field-note" style="margin-top:12px">Это ограничение бесплатной модели: один запрос в 45 секунд. Подождите немного или подключите свой ключ в настройках.</p>`
+      : !state.serverMode && state.settings.provider === 'pollinations'
+        ? `<p class="field-note" style="margin-top:12px">Если браузер блокирует прямые запросы, укажите адрес прокси в настройках или запустите сайт через <code>npm start</code>.</p>`
+        : '';
 
   dom.doc.innerHTML = `
     <div class="doc-head" style="--subject-color:${subject.color}">
@@ -1613,12 +1615,13 @@ function updateModelChip() {
   const summary = providerSummary(state.settings);
   let label = `${summary.name} · ${summary.model}`;
   if (summary.free) {
-    if (state.serverMode) label = 'Pollinations · бесплатно';
-    else if (state.settings.proxyUrl) label = 'Pollinations · бесплатно (прокси)';
-    else label = 'Pollinations · нужен сервер';
+    label =
+      state.settings.proxyUrl && !state.serverMode
+        ? 'Pollinations · бесплатно (прокси)'
+        : 'Pollinations · бесплатно';
   }
   dom.modelLabel.textContent = label;
-  const warn = !summary.ready || (summary.free && !state.serverMode && !state.settings.proxyUrl);
+  const warn = !summary.ready;
   dom.modelDot.classList.toggle('is-warn', warn);
   dom.modelDot.classList.toggle('is-off', !summary.ready);
   dom.modelChip.title = `${summary.name} · ${summary.model}${
@@ -1657,15 +1660,13 @@ function updateServerStatus() {
     : viaProxy
       ? 'Прокси · ' + state.settings.proxyUrl
       : onPages
-        ? 'GitHub Pages · без прокси'
-        : 'Статический режим · без прокси';
+        ? 'GitHub Pages · прямые запросы'
+        : 'Прямые запросы к ИИ';
   dom.serverStatus.title = state.serverMode
     ? 'Запросы к нейросети идут через локальный сервер — это обходит ограничения браузера.'
     : viaProxy
       ? 'Запросы к нейросети идут через указанный прокси.'
-      : onPages
-        ? 'На GitHub Pages нет прокси, поэтому бесплатная модель недоступна. Запустите сайт локально (npm start) или подключите API-ключ в настройках.'
-        : 'Сайт открыт без локального сервера. Бесплатная модель может требовать запуск npm start.';
+      : 'Запросы идут напрямую из браузера. У бесплатной модели есть лимит: один запрос в 45 секунд.';
 }
 
 function refreshIcons() {
