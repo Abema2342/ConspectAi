@@ -4,3 +4,7 @@ node_modules/
 Thumbs.db
 .DS_Store
 config.local.json
+books/
+library/
+js/library.local.js
+tools/pylib/

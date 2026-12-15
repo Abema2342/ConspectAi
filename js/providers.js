@@ -4,9 +4,9 @@ export const PROVIDERS = [
     name: 'Pollinations',
     badge: 'бесплатно',
     baseUrl: 'https://text.pollinations.ai/openai',
-    model: 'openai',
+    model: 'openai-fast',
     keyNeeded: false,
-    note: 'Бесплатная нейросеть без ключа. Надёжнее всего работает через локальный сервер (npm start) или адрес прокси.'
+    note: 'Бесплатная нейросеть без ключа. Работает через локальный сервер или прокси — прямые запросы из браузера сервис блокирует.'
   },
   {
     id: 'openrouter',
@@ -15,7 +15,16 @@ export const PROVIDERS = [
     baseUrl: 'https://openrouter.ai/api/v1',
     model: 'openai/gpt-4o-mini',
     keyNeeded: true,
-    note: 'Один ключ — сотни моделей, есть бесплатные. Получить ключ: openrouter.ai/keys'
+    note: 'Один ключ — сотни моделей, есть бесплатные (например, deepseek/deepseek-chat-v3-0324:free). Ключ: openrouter.ai/keys'
+  },
+  {
+    id: 'gemini',
+    name: 'Google Gemini',
+    badge: 'бесплатный ключ',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-2.0-flash',
+    keyNeeded: true,
+    note: 'Бесплатный ключ за минуту: aistudio.google.com/apikey. Модель gemini-2.0-flash или gemini-2.5-flash.'
   },
   {
     id: 'openai',
@@ -58,13 +67,35 @@ export const PROVIDERS = [
 export const DEFAULT_SETTINGS = {
   provider: 'pollinations',
   baseUrl: 'https://text.pollinations.ai/openai',
-  model: 'openai',
+  model: 'openai-fast',
   apiKey: '',
   temperature: 0.7,
   proxyUrl: ''
 };
 
 const SETTINGS_KEY = 'konspektai.settings.v2';
+const POLLINATIONS_MODELS = new Set([
+  'openai',
+  'openai-fast',
+  'gpt-oss',
+  'gpt-oss-20b',
+  'ovh-reasoning'
+]);
+
+// У Pollinations алиас openai периодически указывает на несуществующую модель
+// («openai/gpt-6-luna:classic»), поэтому используем рабочий openai-fast.
+const POLLINATIONS_DEFAULT = 'openai-fast';
+
+// Pollinations принимает только короткие алиасы. Приводим случайные варианты
+// вроде «openai/gpt-6-luna-classic» к рабочему значению.
+export function normalizeModel(providerId, model) {
+  const value = String(model || '').trim();
+  if (providerId !== 'pollinations') return value;
+  if (!value) return POLLINATIONS_DEFAULT;
+  const alias = value.includes('/') ? value.split('/').pop() : value;
+  if (alias === 'openai') return POLLINATIONS_DEFAULT;
+  return POLLINATIONS_MODELS.has(alias) ? alias : POLLINATIONS_DEFAULT;
+}
 const MAX_TOKENS = 6000;
 const REQUEST_TIMEOUT = 120000;
 
@@ -81,7 +112,10 @@ export function loadSettings() {
     return {
       provider: provider.id,
       baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : provider.baseUrl || DEFAULT_SETTINGS.baseUrl,
-      model: typeof parsed.model === 'string' ? parsed.model : provider.model || DEFAULT_SETTINGS.model,
+      model: normalizeModel(
+        provider.id,
+        typeof parsed.model === 'string' ? parsed.model : provider.model || DEFAULT_SETTINGS.model
+      ),
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
       temperature: clamp(Number(parsed.temperature) || DEFAULT_SETTINGS.temperature, 0, 1.2),
       proxyUrl: typeof parsed.proxyUrl === 'string' ? parsed.proxyUrl.trim() : ''
@@ -139,7 +173,7 @@ export async function generateWithAI({
 }) {
   const preset = getProvider(settings.provider);
   const baseUrl = (settings.baseUrl || preset.baseUrl || '').trim().replace(/\/+$/, '');
-  const model = (settings.model || preset.model || '').trim();
+  let model = normalizeModel(preset.id, settings.model || preset.model);
 
   if (!baseUrl || !model) {
     throw new AIError('Не заполнены адрес API или модель.', {
@@ -202,14 +236,37 @@ export async function generateWithAI({
     let response;
     let raw = '';
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    let switchedModel = false;
+    let waitedForSlot = false;
+
+    for (let attempt = 0; attempt < 4; attempt += 1) {
       response = await sendRequest();
       raw = await response.text();
 
+      // У Pollinations алиас openai иногда ведёт на несуществующую модель.
+      // Переключаемся на рабочий openai-fast и пробуем ещё раз.
+      if (
+        response.status === 400 &&
+        preset.id === 'pollinations' &&
+        !switchedModel &&
+        model !== 'openai-fast' &&
+        /invalid model or alias/i.test(raw)
+      ) {
+        switchedModel = true;
+        model = 'openai-fast';
+        payload.model = model;
+        continue;
+      }
+
       // Бесплатная модель пускает один запрос в 45 секунд. Дожидаемся слота и пробуем ещё раз.
-      if (response.status !== 402 || preset.id !== 'pollinations' || attempt > 0) break;
-      const seconds = Number((/Retry after (\d+)\s*s/i.exec(raw) || [])[1] || 45);
-      await delay(Math.min(Math.max(seconds, 1), 50) * 1000, controller.signal);
+      if (response.status === 402 && preset.id === 'pollinations' && !waitedForSlot) {
+        waitedForSlot = true;
+        const seconds = Number((/Retry after (\d+)\s*s/i.exec(raw) || [])[1] || 45);
+        await delay(Math.min(Math.max(seconds, 1), 50) * 1000, controller.signal);
+        continue;
+      }
+
+      break;
     }
     let data = null;
     try {
@@ -312,6 +369,12 @@ function errorFromResponse(status, data, raw, preset) {
 
   if (status === 401 || status === 403) {
     if (preset.id === 'pollinations') {
+      if (/turnstile/i.test(detail)) {
+        return new AIError(
+          'Pollinations больше не принимает прямые запросы из браузера. Нужен прокси: запустите сайт через npm start или укажите адрес прокси в настройках.',
+          { status, detail, code: 'turnstile' }
+        );
+      }
       return new AIError(
         'Бесплатная модель отклонила запрос. Попробуйте позже или укажите адрес прокси в настройках.',
         { status, detail, code: 'pollinations-cors' }
@@ -334,6 +397,14 @@ function errorFromResponse(status, data, raw, preset) {
       );
     }
     return new AIError('На балансе провайдера недостаточно средств.', { status, detail, code: 'payment' });
+  }
+  if (status === 400 && /invalid model|not a valid model|model.*not found/i.test(detail)) {
+    return new AIError(
+      preset.id === 'pollinations'
+        ? 'Бесплатная Pollinations сломалась на стороне сервиса. Подключите бесплатный ключ Google Gemini в настройках или попробуйте позже.'
+        : 'Модель не найдена. Проверьте название модели в настройках.',
+      { status, detail, code: 'model' }
+    );
   }
   if (status === 404) {
     return new AIError('Модель или адрес API не найдены. Проверьте название модели и base URL.', {

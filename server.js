@@ -150,20 +150,49 @@ async function proxyAI(req, res) {
     headers['X-Title'] = 'KonspektAI';
   }
 
-  try {
-    const upstream = await fetch(endpoint, {
+  const post = (modelName) =>
+    fetch(endpoint, {
       method: 'POST',
       headers,
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, model: modelName }),
       signal: controller.signal
     });
 
-    const raw = await upstream.text();
-    let data = null;
-    try {
-      data = raw ? JSON.parse(raw) : null;
-    } catch {
-      data = null;
+  try {
+    let upstream = await post(model);
+    let raw = await upstream.text();
+    let data = parseJson(raw);
+
+    // Алиас openai у Pollinations иногда указывает на несуществующую модель
+    // («openai/gpt-6-luna:classic»). Пробуем рабочий openai-fast.
+    if (!upstream.ok && isBrokenModel(upstream.status, raw) && model !== 'openai-fast') {
+      upstream = await post('openai-fast');
+      raw = await upstream.text();
+      data = parseJson(raw);
+    }
+
+    if (!upstream.ok && isBrokenModel(upstream.status, raw)) {
+      const fallback = await pollinationsTextFallback(messages, controller.signal);
+      if (fallback.text) {
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
+        res.end(JSON.stringify(openAiShape(fallback.text)));
+        return;
+      }
+      if (fallback.status === 402) {
+        // Отдаём лимит как есть, чтобы клиент дождался слота и повторил запрос.
+        res.writeHead(402, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
+        res.end(
+          fallback.raw ||
+            JSON.stringify({ error: { message: 'Лимит бесплатной модели', status: 402 } })
+        );
+        return;
+      }
     }
 
     if (!upstream.ok) {
@@ -202,6 +231,93 @@ async function proxyAI(req, res) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function isBrokenModel(status, raw) {
+  return status === 400 && /invalid model or alias/i.test(raw);
+}
+
+function parseJson(raw) {
+  try {
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Pollinations иногда ломает OpenAI-совместимый эндпоинт, но обычный текстовый
+// GET-эндпоинт продолжает работать. Используем его как резерв.
+async function pollinationsTextFallback(messages, signal) {
+  const list = Array.isArray(messages) ? messages : [];
+  const system = list
+    .filter((item) => item.role === 'system' && item.content)
+    .map((item) => String(item.content))
+    .join('\n\n');
+  const user = [...list].reverse().find((item) => item.role === 'user' && item.content);
+  let prompt = user ? String(user.content) : '';
+  if (!prompt) return {};
+
+  if (prompt.length > 12000) prompt = prompt.slice(0, 12000);
+  const url = new URL(`https://text.pollinations.ai/${encodeURIComponent(prompt)}`);
+  // Не задаём model: алиасы у Pollinations периодически указывают на
+  // несуществующую модель, а модель по умолчанию работает стабильнее.
+  if (system) url.searchParams.set('system', system.slice(0, 2000));
+
+  try {
+    let response = await fetch(url, {
+      signal,
+      headers: { 'User-Agent': 'KonspektAI/1.0 (study app)' }
+    });
+
+    // У бесплатного тарифа GET-эндпоинт делит лимит с POST: 1 ответ в 45 с.
+    // Если слот занят, ждём и пробуем ещё раз.
+    if (response.status === 402) {
+      const body = await response.text();
+      const wait = retryAfterMs(body);
+      if (wait > 0 && !signal.aborted) {
+        await sleep(wait);
+        if (signal.aborted) return { status: 0 };
+        response = await fetch(url, {
+          signal,
+          headers: { 'User-Agent': 'KonspektAI/1.0 (study app)' }
+        });
+      } else {
+        return { status: 402, raw: body };
+      }
+    }
+
+    if (!response.ok) {
+      return { status: response.status, raw: (await response.text()).slice(0, 400) };
+    }
+    return { text: (await response.text()).trim() };
+  } catch {
+    return { status: 0 };
+  }
+}
+
+function retryAfterMs(text) {
+  const value = String(text || '');
+  const match =
+    value.match(/retry after\s+(\d+)\s*s/i) || value.match(/wait\s+(\d+)\s+seconds?/i);
+  if (!match) return 0;
+  return Math.min(Number(match[1]) * 1000 + 1500, 55000);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function openAiShape(text) {
+  return {
+    id: `konspektai-${Date.now()}`,
+    object: 'chat.completion',
+    created: Math.floor(Date.now() / 1000),
+    model: 'openai',
+    choices: [
+      { index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }
+    ],
+    usage: {}
+  };
 }
 
 function buildEndpoint(baseUrl) {

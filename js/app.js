@@ -15,7 +15,8 @@ import {
   providerReady,
   providerSummary,
   generateWithAI,
-  testProvider
+  testProvider,
+  normalizeModel
 } from './providers.js';
 import { buildMessages, GENERATION_TIPS } from './prompt.js';
 import {
@@ -809,9 +810,12 @@ function renderError(doc, error) {
   const serverHint =
     error.code === 'rate-limit' && state.settings.provider === 'pollinations'
       ? `<p class="field-note" style="margin-top:12px">Это ограничение бесплатной модели: один запрос в 45 секунд. Подождите немного или подключите свой ключ в настройках.</p>`
-      : !state.serverMode && state.settings.provider === 'pollinations'
-        ? `<p class="field-note" style="margin-top:12px">Если браузер блокирует прямые запросы, укажите адрес прокси в настройках или запустите сайт через <code>npm start</code>.</p>`
-        : '';
+      : state.settings.provider === 'pollinations' &&
+          (error.code === 'model' || error.code === 'turnstile' || error.code === 'pollinations-cors' || error.code === 'auth')
+        ? `<p class="field-note" style="margin-top:12px">Pollinations сейчас сбоит или требует прокси. Надёжная замена — <strong>Google Gemini</strong>: возьмите бесплатный ключ на <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, в настройках выберите «Google Gemini» и вставьте ключ.</p>`
+        : !state.serverMode && state.settings.provider === 'pollinations'
+          ? `<p class="field-note" style="margin-top:12px">Если браузер блокирует прямые запросы, укажите адрес прокси в настройках или запустите сайт через <code>npm start</code>.</p>`
+          : '';
 
   dom.doc.innerHTML = `
     <div class="doc-head" style="--subject-color:${subject.color}">
@@ -1276,7 +1280,7 @@ function draftSettingsFromForm() {
   return {
     provider,
     baseUrl: dom.baseUrlInput.value.trim() || preset.baseUrl || '',
-    model: dom.modelInput.value.trim() || preset.model || '',
+    model: normalizeModel(provider, dom.modelInput.value.trim() || preset.model || ''),
     apiKey: dom.keyInput.value.trim(),
     temperature: Number(dom.tempInput.value) || 0.7,
     proxyUrl: dom.proxyUrlInput.value.trim()
@@ -1312,6 +1316,9 @@ function saveSettingsForm() {
   const draft = draftSettingsFromForm();
   if (!validateDraft(draft)) return;
 
+  if (dom.modelInput.value.trim() !== draft.model) {
+    dom.modelInput.value = draft.model;
+  }
   state.settings = draft;
   saveSettings(draft);
   updateModelChip();
@@ -1660,13 +1667,13 @@ function updateServerStatus() {
     : viaProxy
       ? 'Прокси · ' + state.settings.proxyUrl
       : onPages
-        ? 'GitHub Pages · прямые запросы'
+        ? 'GitHub Pages · нужен прокси'
         : 'Прямые запросы к ИИ';
   dom.serverStatus.title = state.serverMode
     ? 'Запросы к нейросети идут через локальный сервер — это обходит ограничения браузера.'
     : viaProxy
       ? 'Запросы к нейросети идут через указанный прокси.'
-      : 'Запросы идут напрямую из браузера. У бесплатной модели есть лимит: один запрос в 45 секунд.';
+      : 'Pollinations больше не принимает прямые запросы из браузера. Запустите сайт через npm start или укажите адрес прокси в настройках.';
 }
 
 function refreshIcons() {
