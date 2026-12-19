@@ -2195,6 +2195,10 @@ html[data-theme='dark'] .primary-btn:hover {
   gap: 12px;
 }
 
+.field-row.is-single {
+  grid-template-columns: 1fr;
+}
+
 .input-wrap {
   position: relative;
   display: flex;

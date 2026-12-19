@@ -1,5 +1,15 @@
 export const PROVIDERS = [
   {
+    id: 'gemini',
+    name: 'Google Gemini',
+    badge: 'бесплатный ключ',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-2.0-flash',
+    keyNeeded: true,
+    simple: true,
+    note: 'Нужен только бесплатный ключ: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Ничего больше настраивать не нужно.'
+  },
+  {
     id: 'pollinations',
     name: 'Pollinations',
     badge: 'бесплатно',
@@ -16,15 +26,6 @@ export const PROVIDERS = [
     model: 'openai/gpt-4o-mini',
     keyNeeded: true,
     note: 'Один ключ — сотни моделей, есть бесплатные (например, deepseek/deepseek-chat-v3-0324:free). Ключ: openrouter.ai/keys'
-  },
-  {
-    id: 'gemini',
-    name: 'Google Gemini',
-    badge: 'бесплатный ключ',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: 'gemini-2.0-flash',
-    keyNeeded: true,
-    note: 'Бесплатный ключ за минуту: aistudio.google.com/apikey. Модель gemini-2.0-flash или gemini-2.5-flash.'
   },
   {
     id: 'openai',
@@ -65,9 +66,9 @@ export const PROVIDERS = [
 ];
 
 export const DEFAULT_SETTINGS = {
-  provider: 'pollinations',
-  baseUrl: 'https://text.pollinations.ai/openai',
-  model: 'openai-fast',
+  provider: 'gemini',
+  baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+  model: 'gemini-2.0-flash',
   apiKey: '',
   temperature: 0.7,
   proxyUrl: ''
@@ -109,6 +110,17 @@ export function loadSettings() {
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw);
     const provider = getProvider(parsed.provider);
+    const savedKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+
+    // Старые настройки с анонимной Pollinations (без ключа) переводим на Gemini:
+    // бесплатный доступ Pollinations сейчас сломан, а Gemini нужен только ключ.
+    if (provider.id === 'pollinations' && !savedKey) {
+      return {
+        ...DEFAULT_SETTINGS,
+        temperature: clamp(Number(parsed.temperature) || DEFAULT_SETTINGS.temperature, 0, 1.2)
+      };
+    }
+
     return {
       provider: provider.id,
       baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : provider.baseUrl || DEFAULT_SETTINGS.baseUrl,
@@ -172,7 +184,9 @@ export async function generateWithAI({
   proxyUrl = ''
 }) {
   const preset = getProvider(settings.provider);
-  const baseUrl = (settings.baseUrl || preset.baseUrl || '').trim().replace(/\/+$/, '');
+  const baseUrl = (preset.simple ? preset.baseUrl : settings.baseUrl || preset.baseUrl || '')
+    .trim()
+    .replace(/\/+$/, '');
   let model = normalizeModel(preset.id, settings.model || preset.model);
 
   if (!baseUrl || !model) {
@@ -182,7 +196,7 @@ export async function generateWithAI({
     });
   }
 
-  const proxyBase = serverMode ? '' : (proxyUrl || '').trim().replace(/\/+$/, '');
+  const proxyBase = serverMode || preset.simple ? '' : (proxyUrl || '').trim().replace(/\/+$/, '');
 
   const payload = {
     model,
@@ -367,6 +381,12 @@ function errorFromResponse(status, data, raw, preset) {
     data?.error?.message || data?.message || data?.error || (raw || '').slice(0, 300);
   const detail = typeof providerMessage === 'string' ? providerMessage : JSON.stringify(providerMessage);
 
+  if (status === 400 && preset.id === 'gemini' && /api key|api_key|invalid.*key/i.test(detail)) {
+    return new AIError(
+      'Google Gemini не принял ключ. Скопируйте ключ из aistudio.google.com/apikey целиком и вставьте в поле «Ключ Google Gemini».',
+      { status, detail, code: 'auth' }
+    );
+  }
   if (status === 401 || status === 403) {
     if (preset.id === 'pollinations') {
       if (/turnstile/i.test(detail)) {
@@ -380,11 +400,25 @@ function errorFromResponse(status, data, raw, preset) {
         { status, detail, code: 'pollinations-cors' }
       );
     }
+    if (preset.id === 'gemini') {
+      return new AIError(
+        'Google Gemini не принял ключ. Проверьте, что ключ скопирован целиком (начинается на AIza…) и создан в aistudio.google.com/apikey.',
+        { status, detail, code: 'auth' }
+      );
+    }
     return new AIError('Провайдер отклонил ключ или доступ. Проверьте API-ключ в настройках.', {
       status,
       detail,
       code: 'auth'
     });
+  }
+  if (status === 402 && preset.id !== 'pollinations') {
+    return new AIError(
+      preset.id === 'gemini'
+        ? 'Квота Google Gemini закончилась. Подождите до следующего дня или создайте новый ключ в другом проекте на aistudio.google.com/apikey.'
+        : 'На балансе провайдера недостаточно средств.',
+      { status, detail, code: preset.id === 'gemini' ? 'rate-limit' : 'payment' }
+    );
   }
   if (status === 402) {
     if (preset.id === 'pollinations') {

@@ -106,14 +106,18 @@ function init() {
     toastRegion: $('#toastRegion'),
     providerSelect: $('#providerSelect'),
     providerNote: $('#providerNote'),
+    modelKeyRow: $('#modelKeyRow'),
+    modelField: $('#modelField'),
     modelInput: $('#modelInput'),
     keyField: $('#keyField'),
+    keyLabel: $('#keyLabel'),
     keyInput: $('#keyInput'),
     toggleKey: $('#toggleKey'),
     baseUrlField: $('#baseUrlField'),
     baseUrlInput: $('#baseUrlInput'),
     proxyUrlField: $('#proxyUrlField'),
     proxyUrlInput: $('#proxyUrlInput'),
+    proxyNote: $('#proxyNote'),
     testBtn: $('#testBtn'),
     testStatus: $('#testStatus'),
     tempInput: $('#tempInput'),
@@ -718,6 +722,17 @@ async function startGeneration(topicArg, subjectIdArg) {
   dom.subjectSelect.value = subject.id;
   updatePlaceholder();
 
+  if (!providerReady(state.settings)) {
+    toast(
+      state.settings.provider === 'gemini'
+        ? 'Вставьте бесплатный ключ Google Gemini — остальное уже настроено'
+        : 'Настройте нейросеть: укажите API-ключ',
+      'error'
+    );
+    openSettings();
+    return;
+  }
+
   const summary = providerSummary(state.settings);
   const doc = {
     id: makeId(),
@@ -810,12 +825,14 @@ function renderError(doc, error) {
   const serverHint =
     error.code === 'rate-limit' && state.settings.provider === 'pollinations'
       ? `<p class="field-note" style="margin-top:12px">Это ограничение бесплатной модели: один запрос в 45 секунд. Подождите немного или подключите свой ключ в настройках.</p>`
-      : state.settings.provider === 'pollinations' &&
-          (error.code === 'model' || error.code === 'turnstile' || error.code === 'pollinations-cors' || error.code === 'auth')
-        ? `<p class="field-note" style="margin-top:12px">Pollinations сейчас сбоит или требует прокси. Надёжная замена — <strong>Google Gemini</strong>: возьмите бесплатный ключ на <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, в настройках выберите «Google Gemini» и вставьте ключ.</p>`
-        : !state.serverMode && state.settings.provider === 'pollinations'
-          ? `<p class="field-note" style="margin-top:12px">Если браузер блокирует прямые запросы, укажите адрес прокси в настройках или запустите сайт через <code>npm start</code>.</p>`
-          : '';
+      : state.settings.provider === 'gemini' && error.code === 'auth'
+        ? `<p class="field-note" style="margin-top:12px">Скопируйте ключ целиком на <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (он начинается на <code>AIza…</code>) и вставьте в поле «Ключ Google Gemini».</p>`
+        : state.settings.provider === 'pollinations' &&
+            (error.code === 'model' || error.code === 'turnstile' || error.code === 'pollinations-cors' || error.code === 'auth')
+          ? `<p class="field-note" style="margin-top:12px">Pollinations сейчас сбоит или требует прокси. Надёжная замена — <strong>Google Gemini</strong>: возьмите бесплатный ключ на <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, в настройках выберите «Google Gemini» и вставьте ключ.</p>`
+          : !state.serverMode && state.settings.provider === 'pollinations'
+            ? `<p class="field-note" style="margin-top:12px">Если браузер блокирует прямые запросы, укажите адрес прокси в настройках или запустите сайт через <code>npm start</code>.</p>`
+            : '';
 
   dom.doc.innerHTML = `
     <div class="doc-head" style="--subject-color:${subject.color}">
@@ -1254,8 +1271,25 @@ function populateSettingsForm() {
 
 function updateProviderFields(reset) {
   const preset = getProvider(dom.providerSelect.value);
-  dom.providerNote.textContent = preset.note;
-  dom.keyField.hidden = !(preset.keyNeeded || preset.id === 'custom');
+  const simple = Boolean(preset.simple);
+  const providerId = dom.providerSelect.value;
+
+  if (providerId === 'gemini') {
+    dom.providerNote.innerHTML = preset.note;
+  } else {
+    dom.providerNote.textContent = preset.note;
+  }
+
+  dom.keyField.hidden = !(preset.keyNeeded || providerId === 'custom');
+  dom.keyLabel.textContent = providerId === 'gemini' ? 'Ключ Google Gemini' : 'API-ключ';
+  dom.keyInput.placeholder = providerId === 'gemini' ? 'AIza…' : 'sk-…';
+
+  // Для Google Gemini нужен только ключ: модель, адрес API и прокси скрыты.
+  dom.modelField.hidden = simple;
+  dom.baseUrlField.hidden = simple;
+  dom.proxyUrlField.hidden = simple;
+  dom.proxyNote.hidden = simple;
+  dom.modelKeyRow.classList.toggle('is-single', simple);
 
   if (reset) {
     dom.modelInput.value = preset.model || '';
@@ -1263,9 +1297,10 @@ function updateProviderFields(reset) {
     dom.keyInput.value = '';
     dom.testStatus.className = 'test-status';
     dom.testStatus.textContent = '';
+    if (simple) dom.proxyUrlInput.value = '';
   }
 
-  if (dom.providerSelect.value === 'custom') {
+  if (providerId === 'custom') {
     dom.baseUrlInput.placeholder = 'https://api.example.com/v1';
     dom.modelInput.placeholder = 'Название модели';
   } else {
@@ -1277,6 +1312,16 @@ function updateProviderFields(reset) {
 function draftSettingsFromForm() {
   const provider = dom.providerSelect.value;
   const preset = getProvider(provider);
+  if (preset.simple) {
+    return {
+      provider,
+      baseUrl: preset.baseUrl,
+      model: preset.model,
+      apiKey: dom.keyInput.value.trim(),
+      temperature: Number(dom.tempInput.value) || 0.7,
+      proxyUrl: ''
+    };
+  }
   return {
     provider,
     baseUrl: dom.baseUrlInput.value.trim() || preset.baseUrl || '',
@@ -1288,25 +1333,38 @@ function draftSettingsFromForm() {
 }
 
 function validateDraft(draft) {
-  if (!draft.baseUrl || !draft.model) {
-    toast('Укажите Base URL и модель', 'error');
-    return false;
-  }
-  if (draft.proxyUrl) {
+  const preset = getProvider(draft.provider);
+  if (!preset.simple) {
+    if (!draft.baseUrl || !draft.model) {
+      toast('Укажите Base URL и модель', 'error');
+      return false;
+    }
+    if (draft.proxyUrl) {
+      try {
+        const url = new URL(draft.proxyUrl);
+        if (!['http:', 'https:'].includes(url.protocol)) throw new Error('protocol');
+      } catch {
+        toast('Адрес прокси должен начинаться с http:// или https://', 'error');
+        return false;
+      }
+    }
     try {
-      const url = new URL(draft.proxyUrl);
+      const url = new URL(draft.baseUrl);
       if (!['http:', 'https:'].includes(url.protocol)) throw new Error('protocol');
     } catch {
-      toast('Адрес прокси должен начинаться с http:// или https://', 'error');
+      toast('Base URL должен начинаться с http:// или https://', 'error');
+      dom.baseUrlInput.focus();
       return false;
     }
   }
-  try {
-    const url = new URL(draft.baseUrl);
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('protocol');
-  } catch {
-    toast('Base URL должен начинаться с http:// или https://', 'error');
-    dom.baseUrlInput.focus();
+  if (preset.keyNeeded && !draft.apiKey) {
+    toast(
+      preset.id === 'gemini'
+        ? 'Вставьте бесплатный ключ Google Gemini'
+        : 'Вставьте API-ключ провайдера',
+      'error'
+    );
+    dom.keyInput.focus();
     return false;
   }
   return true;
@@ -1626,13 +1684,15 @@ function updateModelChip() {
       state.settings.proxyUrl && !state.serverMode
         ? 'Pollinations · бесплатно (прокси)'
         : 'Pollinations · бесплатно';
+  } else if (!summary.ready) {
+    label = `${summary.name} · вставьте ключ`;
   }
   dom.modelLabel.textContent = label;
   const warn = !summary.ready;
   dom.modelDot.classList.toggle('is-warn', warn);
   dom.modelDot.classList.toggle('is-off', !summary.ready);
   dom.modelChip.title = `${summary.name} · ${summary.model}${
-    summary.ready ? '' : ' · не настроено'
+    summary.ready ? '' : ' · не настроено: нажмите и вставьте ключ'
   }`;
 }
 
