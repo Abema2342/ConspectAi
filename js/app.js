@@ -835,7 +835,7 @@ function renderError(doc, error) {
     error.code === 'rate-limit' && state.settings.provider === 'pollinations'
       ? `<p class="field-note" style="margin-top:12px">Это ограничение бесплатной модели: один запрос в 45 секунд. Подождите немного или подключите свой ключ в настройках.</p>`
       : state.settings.provider === 'gemini' && error.code === 'auth'
-        ? `<p class="field-note" style="margin-top:12px">Скопируйте ключ целиком на <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (он начинается на <code>AIza…</code>) и вставьте в поле «Ключ Google Gemini».</p>`
+        ? `<p class="field-note" style="margin-top:12px">Новые ключи Google (начинаются на <code>AQ.</code>) иногда активируются до минуты. Подождите 60 секунд и нажмите «Проверить подключение» ещё раз. Ключ можно заново скопировать на <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.</p>`
         : state.settings.provider === 'pollinations' &&
             (error.code === 'model' || error.code === 'turnstile' || error.code === 'pollinations-cors' || error.code === 'auth')
           ? `<p class="field-note" style="margin-top:12px">Pollinations сейчас сбоит или требует прокси. Надёжная замена — <strong>Google Gemini</strong>: возьмите бесплатный ключ на <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, в настройках выберите «Google Gemini» и вставьте ключ.</p>`
@@ -1291,7 +1291,7 @@ function updateProviderFields(reset) {
 
   dom.keyField.hidden = !(preset.keyNeeded || providerId === 'custom');
   dom.keyLabel.textContent = providerId === 'gemini' ? 'Ключ Google Gemini' : 'API-ключ';
-  dom.keyInput.placeholder = providerId === 'gemini' ? 'AIza…' : 'sk-…';
+  dom.keyInput.placeholder = providerId === 'gemini' ? 'AQ.Ab… или AIza…' : 'sk-…';
 
   // Для Google Gemini нужен только ключ: модель, адрес API и прокси скрыты.
   dom.modelField.hidden = simple;

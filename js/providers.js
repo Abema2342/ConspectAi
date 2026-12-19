@@ -454,7 +454,7 @@ function errorFromResponse(status, data, raw, preset) {
 
   if (status === 400 && preset.id === 'gemini' && /api key|api_key|invalid.*key/i.test(detail)) {
     return new AIError(
-      'Google Gemini не принял ключ. Скопируйте ключ из aistudio.google.com/apikey целиком и вставьте в поле «Ключ Google Gemini».',
+      'Google Gemini не принял ключ. Скопируйте ключ из aistudio.google.com/apikey целиком (он начинается на AQ. или AIza…) и вставьте в поле «Ключ Google Gemini».',
       { status, detail, code: 'auth' }
     );
   }
@@ -472,8 +472,14 @@ function errorFromResponse(status, data, raw, preset) {
       );
     }
     if (preset.id === 'gemini') {
+      if (status === 401 || /unauthenticated|api_key_invalid|api key not valid|api key expired/i.test(detail)) {
+        return new AIError(
+          'Google Gemini пока не принял ключ. Если ключ создан только что (начинается на AQ.), подождите около минуты и нажмите «Проверить подключение» ещё раз. Если не поможет — проверьте, что ключ скопирован целиком.',
+          { status, detail, code: 'auth' }
+        );
+      }
       return new AIError(
-        'Google Gemini не принял ключ. Проверьте, что ключ скопирован целиком (начинается на AIza…) и создан в aistudio.google.com/apikey.',
+        'Google Gemini запретил доступ. Проверьте, что ключ активен, не ограничен и Generative Language API включён в его проекте (aistudio.google.com/apikey).',
         { status, detail, code: 'auth' }
       );
     }
