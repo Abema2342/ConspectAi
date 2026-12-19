@@ -147,11 +147,11 @@ function init() {
   detectServerMode();
   updateScrollUI();
 
-  // Провайдер сам подбирает рабочую модель Gemini, если сохранённая устарела.
+  // Провайдер сам подбирает рабочую модель (OpenRouter, Gemini), если сохранённая устарела.
   window.addEventListener('konspektai:model-changed', (event) => {
-    const model = event.detail?.model;
-    if (model) {
-      state.settings = { ...state.settings, provider: 'gemini', model };
+    const { provider, model } = event.detail || {};
+    if (provider && model) {
+      state.settings = { ...state.settings, provider, model };
       updateModelChip();
     }
   });
@@ -732,9 +732,10 @@ async function startGeneration(topicArg, subjectIdArg) {
   updatePlaceholder();
 
   if (!providerReady(state.settings)) {
+    const preset = getProvider(state.settings.provider);
     toast(
-      state.settings.provider === 'gemini'
-        ? 'Вставьте бесплатный ключ Google Gemini — остальное уже настроено'
+      preset.simple
+        ? `Вставьте бесплатный ключ ${preset.name} — остальное уже настроено`
         : 'Настройте нейросеть: укажите API-ключ',
       'error'
     );
@@ -831,17 +832,30 @@ function renderError(doc, error) {
         error.detail
       )}</pre></details>`
     : '';
-  const serverHint =
-    error.code === 'rate-limit' && state.settings.provider === 'pollinations'
-      ? `<p class="field-note" style="margin-top:12px">Это ограничение бесплатной модели: один запрос в 45 секунд. Подождите немного или подключите свой ключ в настройках.</p>`
-      : state.settings.provider === 'gemini' && error.code === 'auth'
-        ? `<p class="field-note" style="margin-top:12px">Новые ключи Google (начинаются на <code>AQ.</code>) иногда активируются до минуты. Подождите 60 секунд и нажмите «Проверить подключение» ещё раз. Ключ можно заново скопировать на <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.</p>`
-        : state.settings.provider === 'pollinations' &&
-            (error.code === 'model' || error.code === 'turnstile' || error.code === 'pollinations-cors' || error.code === 'auth')
-          ? `<p class="field-note" style="margin-top:12px">Pollinations сейчас сбоит или требует прокси. Надёжная замена — <strong>Google Gemini</strong>: возьмите бесплатный ключ на <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, в настройках выберите «Google Gemini» и вставьте ключ.</p>`
-          : !state.serverMode && state.settings.provider === 'pollinations'
-            ? `<p class="field-note" style="margin-top:12px">Если браузер блокирует прямые запросы, укажите адрес прокси в настройках или запустите сайт через <code>npm start</code>.</p>`
-            : '';
+  let serverHint = '';
+  if (state.settings.provider === 'pollinations') {
+    if (error.code === 'rate-limit') {
+      serverHint = `<p class="field-note" style="margin-top:12px">Это ограничение бесплатной модели: один запрос в 45 секунд. Подождите немного или подключите свой ключ в настройках.</p>`;
+    } else if (['model', 'turnstile', 'pollinations-cors', 'auth'].includes(error.code)) {
+      serverHint = `<p class="field-note" style="margin-top:12px">Pollinations сейчас сбоит или требует прокси. Надёжная замена — <strong>OpenRouter</strong>: возьмите бесплатный ключ на <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>, в настройках выберите «OpenRouter» и вставьте ключ.</p>`;
+    } else if (!state.serverMode) {
+      serverHint = `<p class="field-note" style="margin-top:12px">Если браузер блокирует прямые запросы, укажите адрес прокси в настройках или запустите сайт через <code>npm start</code>.</p>`;
+    }
+  } else if (state.settings.provider === 'openrouter') {
+    if (error.code === 'auth') {
+      serverHint = `<p class="field-note" style="margin-top:12px">Скопируйте ключ целиком на <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a> — он начинается на <code>sk-or-v1-…</code>. Если ключ создан только что, подождите минуту и нажмите «Проверить подключение» ещё раз.</p>`;
+    } else if (error.code === 'rate-limit') {
+      serverHint = `<p class="field-note" style="margin-top:12px">Бесплатные модели OpenRouter ограничены по частоте и дневному лимиту. Подождите пару минут и попробуйте снова — или откройте настройки и нажмите «Проверить подключение», чтобы сайт перебрал доступные модели.</p>`;
+    } else if (error.code === 'not-found' || error.code === 'model') {
+      serverHint = `<p class="field-note" style="margin-top:12px">Список бесплатных моделей OpenRouter периодически меняется. Попробуйте ещё раз через несколько минут или выберите провайдера «Google Gemini» (работает через VPN).</p>`;
+    }
+  } else if (state.settings.provider === 'gemini') {
+    if (error.code === 'region') {
+      serverHint = `<p class="field-note" style="margin-top:12px">Google блокирует Gemini из Беларуси и России. Включите VPN или переключитесь на <strong>OpenRouter</strong> — в настройках выберите «OpenRouter», вставьте бесплатный ключ с <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>, и всё заработает без VPN.</p>`;
+    } else if (error.code === 'auth') {
+      serverHint = `<p class="field-note" style="margin-top:12px">Новые ключи Google (начинаются на <code>AQ.</code>) иногда активируются до минуты. Подождите 60 секунд и нажмите «Проверить подключение» ещё раз. Ключ можно заново скопировать на <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.</p>`;
+    }
+  }
 
   dom.doc.innerHTML = `
     <div class="doc-head" style="--subject-color:${subject.color}">
@@ -1283,17 +1297,23 @@ function updateProviderFields(reset) {
   const simple = Boolean(preset.simple);
   const providerId = dom.providerSelect.value;
 
-  if (providerId === 'gemini') {
+  if (simple) {
     dom.providerNote.innerHTML = preset.note;
   } else {
     dom.providerNote.textContent = preset.note;
   }
 
   dom.keyField.hidden = !(preset.keyNeeded || providerId === 'custom');
-  dom.keyLabel.textContent = providerId === 'gemini' ? 'Ключ Google Gemini' : 'API-ключ';
-  dom.keyInput.placeholder = providerId === 'gemini' ? 'AQ.Ab… или AIza…' : 'sk-…';
+  dom.keyLabel.textContent =
+    providerId === 'gemini'
+      ? 'Ключ Google Gemini'
+      : providerId === 'openrouter'
+        ? 'Ключ OpenRouter'
+        : 'API-ключ';
+  dom.keyInput.placeholder =
+    providerId === 'gemini' ? 'AQ.Ab… или AIza…' : providerId === 'openrouter' ? 'sk-or-v1-…' : 'sk-…';
 
-  // Для Google Gemini нужен только ключ: модель, адрес API и прокси скрыты.
+  // Для OpenRouter и Google Gemini нужен только ключ: модель, адрес API и прокси скрыты.
   dom.modelField.hidden = simple;
   dom.baseUrlField.hidden = simple;
   dom.proxyUrlField.hidden = simple;
@@ -1370,7 +1390,9 @@ function validateDraft(draft) {
     toast(
       preset.id === 'gemini'
         ? 'Вставьте бесплатный ключ Google Gemini'
-        : 'Вставьте API-ключ провайдера',
+        : preset.id === 'openrouter'
+          ? 'Вставьте бесплатный ключ OpenRouter'
+          : 'Вставьте API-ключ провайдера',
       'error'
     );
     dom.keyInput.focus();

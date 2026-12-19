@@ -1,5 +1,15 @@
 export const PROVIDERS = [
   {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    badge: 'бесплатный ключ',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'z-ai/glm-5.3:free',
+    keyNeeded: true,
+    simple: true,
+    note: 'Нужен только бесплатный ключ: <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>. Работает из Беларуси и России без VPN. Модель подберётся автоматически из бесплатных.'
+  },
+  {
     id: 'gemini',
     name: 'Google Gemini',
     badge: 'бесплатный ключ',
@@ -7,7 +17,7 @@ export const PROVIDERS = [
     model: 'gemini-3.5-flash-lite',
     keyNeeded: true,
     simple: true,
-    note: 'Нужен только бесплатный ключ: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Модель подберётся автоматически.'
+    note: 'Нужен только бесплатный ключ: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Модель подберётся автоматически. В Беларуси и России Google блокирует Gemini — без VPN или прокси не заработает.'
   },
   {
     id: 'pollinations',
@@ -17,15 +27,6 @@ export const PROVIDERS = [
     model: 'openai-fast',
     keyNeeded: false,
     note: 'Бесплатная нейросеть без ключа. Работает через локальный сервер или прокси — прямые запросы из браузера сервис блокирует.'
-  },
-  {
-    id: 'openrouter',
-    name: 'OpenRouter',
-    badge: 'ключ',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'openai/gpt-4o-mini',
-    keyNeeded: true,
-    note: 'Один ключ — сотни моделей, есть бесплатные (например, deepseek/deepseek-chat-v3-0324:free). Ключ: openrouter.ai/keys'
   },
   {
     id: 'openai',
@@ -66,13 +67,26 @@ export const PROVIDERS = [
 ];
 
 export const DEFAULT_SETTINGS = {
-  provider: 'gemini',
-  baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-  model: 'gemini-3.5-flash-lite',
+  provider: 'openrouter',
+  baseUrl: 'https://openrouter.ai/api/v1',
+  model: 'z-ai/glm-5.3:free',
   apiKey: '',
   temperature: 0.7,
   proxyUrl: ''
 };
+
+// Список бесплатных моделей OpenRouter меняется: при «модель не найдена»
+// перебираем следующие.
+const OPENROUTER_FALLBACK_MODELS = [
+  'z-ai/glm-5.3:free',
+  'google/gemma-4-31b-it:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'prime-intellect/intellect-4:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'nvidia/nemotron-3.5-lightning:free'
+];
+
+const OPENROUTER_LEGACY_MODELS = new Set(['', 'openai/gpt-4o-mini']);
 
 // Google регулярно отключает старые модели Gemini (например, gemini-2.0-flash
 // уже недоступна). Если выбранная модель не найдена, пробуем следующие.
@@ -138,14 +152,18 @@ export function loadSettings() {
     const savedKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
     const savedModel = typeof parsed.model === 'string' ? parsed.model.trim() : '';
 
-    // Старые настройки с анонимной Pollinations (без ключа) переводим на Gemini:
-    // бесплатный доступ Pollinations сейчас сломан, а Gemini нужен только ключ.
+    // Старые настройки с анонимной Pollinations (без ключа) переводим на OpenRouter:
+    // бесплатный доступ Pollinations сломан, а OpenRouter работает из Беларуси и нужен только ключ.
     if (provider.id === 'pollinations' && !savedKey) {
       return {
         ...DEFAULT_SETTINGS,
         temperature: clamp(Number(parsed.temperature) || DEFAULT_SETTINGS.temperature, 0, 1.2)
       };
     }
+
+    const legacyModel =
+      (provider.id === 'gemini' && GEMINI_LEGACY_MODELS.has(savedModel)) ||
+      (provider.id === 'openrouter' && OPENROUTER_LEGACY_MODELS.has(savedModel));
 
     return {
       provider: provider.id,
@@ -154,10 +172,9 @@ export function loadSettings() {
         : typeof parsed.baseUrl === 'string'
           ? parsed.baseUrl
           : provider.baseUrl || DEFAULT_SETTINGS.baseUrl,
-      model:
-        provider.id === 'gemini' && GEMINI_LEGACY_MODELS.has(savedModel)
-          ? provider.model
-          : normalizeModel(provider.id, savedModel || provider.model || DEFAULT_SETTINGS.model),
+      model: legacyModel
+        ? provider.model
+        : normalizeModel(provider.id, savedModel || provider.model || DEFAULT_SETTINGS.model),
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
       temperature: clamp(Number(parsed.temperature) || DEFAULT_SETTINGS.temperature, 0, 1.2),
       proxyUrl:
@@ -266,7 +283,7 @@ export async function generateWithAI({
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
     if (settings.apiKey) headers.Authorization = `Bearer ${settings.apiKey}`;
     if (baseUrl.includes('openrouter.ai')) {
-      headers['HTTP-Referer'] = location.origin;
+      headers['HTTP-Referer'] = typeof location !== 'undefined' ? location.origin : 'https://abema2342.github.io';
       headers['X-Title'] = 'KonspektAI';
     }
     return fetch(endpoint, {
@@ -284,26 +301,27 @@ export async function generateWithAI({
     let switchedModel = false;
     let waitedForSlot = false;
 
-    // У Gemini список моделей меняется: при «модель не найдена» перебираем
-    // актуальные варианты, пока какой-нибудь не ответит.
-    const geminiCandidates =
-      preset.id === 'gemini'
-        ? [model, ...GEMINI_FALLBACK_MODELS.filter((name) => name !== model)]
-        : [];
-    let geminiIndex = 0;
-    const maxAttempts = preset.id === 'gemini' ? geminiCandidates.length + 2 : 4;
+    // Списки моделей у OpenRouter и Gemini меняются: при «модель не найдена»
+    // перебираем актуальные варианты, пока какой-нибудь не ответит.
+    const candidates =
+      preset.id === 'openrouter'
+        ? [model, ...OPENROUTER_FALLBACK_MODELS.filter((name) => name !== model)]
+        : preset.id === 'gemini'
+          ? [model, ...GEMINI_FALLBACK_MODELS.filter((name) => name !== model)]
+          : [];
+    let candidateIndex = 0;
+    const maxAttempts = candidates.length ? candidates.length + 2 : 4;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       response = await sendRequest();
       raw = await response.text();
 
       if (
-        preset.id === 'gemini' &&
-        geminiIndex + 1 < geminiCandidates.length &&
-        isGeminiModelMissing(response.status, raw)
+        candidateIndex + 1 < candidates.length &&
+        isModelMissing(response.status, raw, preset.id)
       ) {
-        geminiIndex += 1;
-        model = geminiCandidates[geminiIndex];
+        candidateIndex += 1;
+        model = candidates[candidateIndex];
         payload.model = model;
         continue;
       }
@@ -345,11 +363,13 @@ export async function generateWithAI({
     }
 
     // Запоминаем модель, которая реально ответила, чтобы не перебирать снова.
-    if (preset.id === 'gemini' && model !== settings.model) {
+    if (preset.simple && model !== settings.model) {
       try {
-        saveSettings({ ...settings, provider: 'gemini', baseUrl: preset.baseUrl, model, proxyUrl: '' });
+        saveSettings({ ...settings, provider: preset.id, baseUrl: preset.baseUrl, model, proxyUrl: '' });
         if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-          window.dispatchEvent(new CustomEvent('konspektai:model-changed', { detail: { model } }));
+          window.dispatchEvent(
+            new CustomEvent('konspektai:model-changed', { detail: { provider: preset.id, model } })
+          );
         }
       } catch {
         /* localStorage может быть недоступен — не критично */
@@ -439,12 +459,13 @@ function extractContent(data) {
   return '';
 }
 
-function isGeminiModelMissing(status, raw) {
+function isModelMissing(status, raw, providerId) {
   if (status === 404) return true;
-  return (
-    status === 400 &&
-    /is not found|not supported for generatecontent|unknown model|invalid model/i.test(raw)
-  );
+  if (status !== 400) return false;
+  if (providerId === 'gemini') {
+    return /is not found|not supported for generatecontent|unknown model|invalid model/i.test(raw);
+  }
+  return /is not a valid model|invalid model|model.*not found|no endpoints found/i.test(raw);
 }
 
 function errorFromResponse(status, data, raw, preset) {
@@ -478,8 +499,26 @@ function errorFromResponse(status, data, raw, preset) {
           { status, detail, code: 'auth' }
         );
       }
+      if (/location|region|country|not supported|territor/i.test(detail)) {
+        return new AIError(
+          'Google Gemini недоступен из вашей страны: Google блокирует запросы из Беларуси и России. Включите VPN или выберите OpenRouter — он работает без VPN и тоже требует только бесплатный ключ.',
+          { status, detail, code: 'region' }
+        );
+      }
       return new AIError(
         'Google Gemini запретил доступ. Проверьте, что ключ активен, не ограничен и Generative Language API включён в его проекте (aistudio.google.com/apikey).',
+        { status, detail, code: 'auth' }
+      );
+    }
+    if (preset.id === 'openrouter') {
+      if (status === 401 || /no auth credentials|user not found|invalid.*api key|invalid.*key/i.test(detail)) {
+        return new AIError(
+          'OpenRouter не принял ключ. Скопируйте ключ целиком на openrouter.ai/keys (он начинается на sk-or-v1-…) и вставьте в поле «Ключ OpenRouter».',
+          { status, detail, code: 'auth' }
+        );
+      }
+      return new AIError(
+        'OpenRouter запретил доступ. Проверьте, что ключ активен и не ограничен на openrouter.ai/keys.',
         { status, detail, code: 'auth' }
       );
     }
@@ -493,8 +532,14 @@ function errorFromResponse(status, data, raw, preset) {
     return new AIError(
       preset.id === 'gemini'
         ? 'Квота Google Gemini закончилась. Подождите до следующего дня или создайте новый ключ в другом проекте на aistudio.google.com/apikey.'
-        : 'На балансе провайдера недостаточно средств.',
-      { status, detail, code: preset.id === 'gemini' ? 'rate-limit' : 'payment' }
+        : preset.id === 'openrouter'
+          ? 'На балансе OpenRouter недостаточно средств. Выберите бесплатную модель с пометкой «:free» или пополните баланс.'
+          : 'На балансе провайдера недостаточно средств.',
+      {
+        status,
+        detail,
+        code: preset.id === 'gemini' ? 'rate-limit' : 'payment'
+      }
     );
   }
   if (status === 402) {
@@ -512,8 +557,10 @@ function errorFromResponse(status, data, raw, preset) {
   if (status === 400 && /invalid model|not a valid model|model.*not found/i.test(detail)) {
     return new AIError(
       preset.id === 'pollinations'
-        ? 'Бесплатная Pollinations сломалась на стороне сервиса. Подключите бесплатный ключ Google Gemini в настройках или попробуйте позже.'
-        : 'Модель не найдена. Проверьте название модели в настройках.',
+        ? 'Бесплатная Pollinations сломалась на стороне сервиса. Подключите бесплатный ключ OpenRouter в настройках или попробуйте позже.'
+        : preset.id === 'openrouter'
+          ? 'OpenRouter не принял модель. Выберите другую бесплатную модель или оставьте поле пустым — тогда сайт сам подберёт актуальную.'
+          : 'Модель не найдена. Проверьте название модели в настройках.',
       { status, detail, code: 'model' }
     );
   }
@@ -524,6 +571,12 @@ function errorFromResponse(status, data, raw, preset) {
         { status, detail, code: 'not-found' }
       );
     }
+    if (preset.id === 'openrouter') {
+      return new AIError(
+        'OpenRouter не нашёл доступную бесплатную модель — список бесплатных моделей периодически меняется. Попробуйте ещё раз позже.',
+        { status, detail, code: 'not-found' }
+      );
+    }
     return new AIError('Модель или адрес API не найдены. Проверьте название модели и base URL.', {
       status,
       detail,
@@ -531,6 +584,12 @@ function errorFromResponse(status, data, raw, preset) {
     });
   }
   if (status === 429) {
+    if (preset.id === 'openrouter') {
+      return new AIError(
+        'Бесплатная модель OpenRouter сейчас перегружена или исчерпан дневной лимит бесплатных запросов. Подождите немного и попробуйте снова.',
+        { status, detail, code: 'rate-limit' }
+      );
+    }
     return new AIError('Слишком много запросов. Подождите минуту и попробуйте снова.', {
       status,
       detail,
