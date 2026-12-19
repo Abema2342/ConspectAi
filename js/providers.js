@@ -4,10 +4,10 @@ export const PROVIDERS = [
     name: 'Google Gemini',
     badge: 'бесплатный ключ',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: 'gemini-2.0-flash',
+    model: 'gemini-3.5-flash-lite',
     keyNeeded: true,
     simple: true,
-    note: 'Нужен только бесплатный ключ: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Ничего больше настраивать не нужно.'
+    note: 'Нужен только бесплатный ключ: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Модель подберётся автоматически.'
   },
   {
     id: 'pollinations',
@@ -68,11 +68,36 @@ export const PROVIDERS = [
 export const DEFAULT_SETTINGS = {
   provider: 'gemini',
   baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-  model: 'gemini-2.0-flash',
+  model: 'gemini-3.5-flash-lite',
   apiKey: '',
   temperature: 0.7,
   proxyUrl: ''
 };
+
+// Google регулярно отключает старые модели Gemini (например, gemini-2.0-flash
+// уже недоступна). Если выбранная модель не найдена, пробуем следующие.
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-flash-latest',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+  'gemini-2.0-flash'
+];
+
+const GEMINI_LEGACY_MODELS = new Set([
+  '',
+  'gemini-2.0-flash',
+  'gemini-2.0-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite'
+]);
 
 const SETTINGS_KEY = 'konspektai.settings.v2';
 const POLLINATIONS_MODELS = new Set([
@@ -111,6 +136,7 @@ export function loadSettings() {
     const parsed = JSON.parse(raw);
     const provider = getProvider(parsed.provider);
     const savedKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+    const savedModel = typeof parsed.model === 'string' ? parsed.model.trim() : '';
 
     // Старые настройки с анонимной Pollinations (без ключа) переводим на Gemini:
     // бесплатный доступ Pollinations сейчас сломан, а Gemini нужен только ключ.
@@ -123,14 +149,19 @@ export function loadSettings() {
 
     return {
       provider: provider.id,
-      baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : provider.baseUrl || DEFAULT_SETTINGS.baseUrl,
-      model: normalizeModel(
-        provider.id,
-        typeof parsed.model === 'string' ? parsed.model : provider.model || DEFAULT_SETTINGS.model
-      ),
+      baseUrl: provider.simple
+        ? provider.baseUrl || DEFAULT_SETTINGS.baseUrl
+        : typeof parsed.baseUrl === 'string'
+          ? parsed.baseUrl
+          : provider.baseUrl || DEFAULT_SETTINGS.baseUrl,
+      model:
+        provider.id === 'gemini' && GEMINI_LEGACY_MODELS.has(savedModel)
+          ? provider.model
+          : normalizeModel(provider.id, savedModel || provider.model || DEFAULT_SETTINGS.model),
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
       temperature: clamp(Number(parsed.temperature) || DEFAULT_SETTINGS.temperature, 0, 1.2),
-      proxyUrl: typeof parsed.proxyUrl === 'string' ? parsed.proxyUrl.trim() : ''
+      proxyUrl:
+        !provider.simple && typeof parsed.proxyUrl === 'string' ? parsed.proxyUrl.trim() : ''
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -253,9 +284,29 @@ export async function generateWithAI({
     let switchedModel = false;
     let waitedForSlot = false;
 
-    for (let attempt = 0; attempt < 4; attempt += 1) {
+    // У Gemini список моделей меняется: при «модель не найдена» перебираем
+    // актуальные варианты, пока какой-нибудь не ответит.
+    const geminiCandidates =
+      preset.id === 'gemini'
+        ? [model, ...GEMINI_FALLBACK_MODELS.filter((name) => name !== model)]
+        : [];
+    let geminiIndex = 0;
+    const maxAttempts = preset.id === 'gemini' ? geminiCandidates.length + 2 : 4;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       response = await sendRequest();
       raw = await response.text();
+
+      if (
+        preset.id === 'gemini' &&
+        geminiIndex + 1 < geminiCandidates.length &&
+        isGeminiModelMissing(response.status, raw)
+      ) {
+        geminiIndex += 1;
+        model = geminiCandidates[geminiIndex];
+        payload.model = model;
+        continue;
+      }
 
       // У Pollinations алиас openai иногда ведёт на несуществующую модель.
       // Переключаемся на рабочий openai-fast и пробуем ещё раз.
@@ -291,6 +342,18 @@ export async function generateWithAI({
 
     if (!response.ok) {
       throw errorFromResponse(response.status, data, raw, preset);
+    }
+
+    // Запоминаем модель, которая реально ответила, чтобы не перебирать снова.
+    if (preset.id === 'gemini' && model !== settings.model) {
+      try {
+        saveSettings({ ...settings, provider: 'gemini', baseUrl: preset.baseUrl, model, proxyUrl: '' });
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('konspektai:model-changed', { detail: { model } }));
+        }
+      } catch {
+        /* localStorage может быть недоступен — не критично */
+      }
     }
 
     const content = extractContent(data);
@@ -376,6 +439,14 @@ function extractContent(data) {
   return '';
 }
 
+function isGeminiModelMissing(status, raw) {
+  if (status === 404) return true;
+  return (
+    status === 400 &&
+    /is not found|not supported for generatecontent|unknown model|invalid model/i.test(raw)
+  );
+}
+
 function errorFromResponse(status, data, raw, preset) {
   const providerMessage =
     data?.error?.message || data?.message || data?.error || (raw || '').slice(0, 300);
@@ -441,6 +512,12 @@ function errorFromResponse(status, data, raw, preset) {
     );
   }
   if (status === 404) {
+    if (preset.id === 'gemini') {
+      return new AIError(
+        'Google Gemini не нашёл доступную модель для вашего ключа. Проверьте, что ключ создан на aistudio.google.com/apikey и активен.',
+        { status, detail, code: 'not-found' }
+      );
+    }
     return new AIError('Модель или адрес API не найдены. Проверьте название модели и base URL.', {
       status,
       detail,

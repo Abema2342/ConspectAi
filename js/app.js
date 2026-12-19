@@ -147,6 +147,15 @@ function init() {
   detectServerMode();
   updateScrollUI();
 
+  // Провайдер сам подбирает рабочую модель Gemini, если сохранённая устарела.
+  window.addEventListener('konspektai:model-changed', (event) => {
+    const model = event.detail?.model;
+    if (model) {
+      state.settings = { ...state.settings, provider: 'gemini', model };
+      updateModelChip();
+    }
+  });
+
   if (window.matchMedia) {
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
       if (state.themeMode === 'auto') applyTheme('auto', false);
